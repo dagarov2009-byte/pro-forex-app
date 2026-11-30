@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Pro Forex Terminal</title>
+  <script src="https://unpkg.com"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { background: #131722; color: #d1d4dc; overflow: hidden; display: flex; flex-direction: column; height: 100vh; }
+    .topbar { display: flex; align-items: center; background: #1e222d; border-bottom: 1px solid #2a2e39; padding: 4px 8px; gap: 6px; overflow-x: auto; white-space: nowrap; height: 42px; }
+    .topbar::-webkit-scrollbar { display: none; }
+    select, button { background: #2a2e39; color: #d1d4dc; border: none; padding: 5px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; cursor: pointer; }
+    button.active { background: #2962ff; color: #fff; }
+    button.replay-btn { background: #089981; color: #fff; }
+    button.replay-active { background: #f23645; color: #fff; }
+    .workspace { display: flex; flex: 1; overflow: hidden; position: relative; }
+    .leftbar { width: 42px; background: #1e222d; border-right: 1px solid #2a2e39; display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 8px; z-index: 10; }
+    .tool-btn { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; background: transparent; font-size: 16px; border-radius: 4px; }
+    .tool-btn.active { background: #2962ff; color: #fff; }
+    .charts-grid { flex: 1; display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr; gap: 2px; background: #2a2e39; }
+    .charts-grid.split-2 { grid-template-rows: 1fr 1fr; }
+    .chart-box { position: relative; width: 100%; height: 100%; background: #131722; }
+    .chart-label { position: absolute; top: 8px; left: 10px; z-index: 5; font-size: 12px; font-weight: bold; color: #787b86; pointer-events: none; }
+    .replay-bar { display: none; position: fixed; bottom: 15px; left: 50%; transform: translateX(-50%); background: #1e222d; border: 1px solid #2962ff; padding: 6px 12px; border-radius: 8px; gap: 8px; align-items: center; z-index: 20; box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
+    .replay-bar.show { display: flex; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <select id="symbolSelect" onchange="loadMarketData()">
+      <option value="XAU/USD">XAUUSD</option>
+      <option value="EUR/USD">EURUSD</option>
+      <option value="GBP/USD">GBPUSD</option>
+      <option value="USD/JPY">USDJPY</option>
+      <option value="GBP/JPY">GBPJPY</option>
+      <option value="AUD/USD">AUDUSD</option>
+      <option value="BTC/USD">BTCUSD</option>
+    </select>
+    <div id="tfButtons" style="display:flex; gap:3px;"></div>
+    <button id="splitBtn" onclick="toggleSplit()">2x Ekran</button>
+    <button id="replayToggle" class="replay-btn" onclick="toggleReplayMode()">⏪ Replay</button>
+  </div>
+  <div class="workspace">
+    <div class="leftbar">
+      <button class="tool-btn active" onclick="setTool('cursor', this)" title="Kursor">✛</button>
+      <button class="tool-btn" onclick="setTool('hline', this)" title="Gorizontal chiziq">―</button>
+      <button class="tool-btn" onclick="setTool('ray', this)" title="Nur (Ray)">➔</button>
+      <button class="tool-btn" onclick="clearDrawings()" title="Barchasini o'chirish">🗑</button>
+    </div>
+    <div id="chartsGrid" class="charts-grid">
+      <div class="chart-box" id="chart1">
+        <div class="chart-label" id="label1">XAU/USD • M15</div>
+      </div>
+      <div class="chart-box" id="chart2" style="display:none;">
+        <div class="chart-label" id="label2">XAU/USD • H1</div>
+      </div>
+    </div>
+  </div>
+  <div id="replayBar" class="replay-bar">
+    <button onclick="replayStep()">⏭ +1 Sham</button>
+    <button id="playPauseBtn" onclick="togglePlay()">▶ Play</button>
+    <select id="replaySpeed">
+      <option value="1000">1x</option>
+      <option value="400">3x</option>
+      <option value="150">7x</option>
+    </select>
+    <button onclick="exitReplay()" style="background:#f23645;">✖</button>
+  </div>
+<script>
+  const API_KEY = "43610fe245264afcbb34bd2de66592e0";
+  const TIMEFRAMES = [
+    { name: 'M1', min: 1 }, { name: 'M2', min: 2 }, { name: 'M5', min: 5 },
+    { name: 'M10', min: 10 }, { name: 'M15', min: 15 }, { name: 'M30', min: 30 },
+    { name: 'H1', min: 60 }, { name: 'H2', min: 120 }, { name: 'H4', min: 240 },
+    { name: 'H8', min: 480 }, { name: 'H12', min: 720 }, { name: 'D1', min: 1440 },
+    { name: 'D2', min: 2880 }, { name: 'D4', min: 5760 }, { name: 'W1', min: 10080 },
+    { name: 'W2', min: 20160 }, { name: '1M', min: 43200 }
+  ];
+  let currentTF = 15, secondTF = 60, baseCandles = [], activeTool = 'cursor';
+  let isReplay = false, replayIndex = 0, playTimer = null;
+  let savedLines = JSON.parse(localStorage.getItem('forex_lines') || '{}');
+
+  const tfContainer = document.getElementById('tfButtons');
+  TIMEFRAMES.forEach(tf => {
+    const btn = document.createElement('button');
+    btn.innerText = tf.name;
+    if (tf.min === currentTF) btn.classList.add('active');
+    btn.onclick = () => {
+      document.querySelectorAll('#tfButtons button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentTF = tf.min;
+      renderCharts();
+    };
+    tfContainer.appendChild(btn);
+  });
+
+  function createTVChart(containerId) {
+    const el = document.getElementById(containerId);
+    const chart = LightweightCharts.createChart(el, {
+      layout: { background: { color: '#131722' }, textColor: '#d1d4dc' },
+      grid: { vertLines: { color: '#1e222d' }, horzLines: { color: '#1e222d' } },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#2a2e39' },
+      rightPriceScale: { borderColor: '#2a2e39' }
+    });
+    const series = chart.addCandlestickSeries({
+      upColor: '#089981', downColor: '#f23645',
+      borderVisible: false, wickUpColor: '#089981', wickDownColor: '#f23645'
+    });
+    chart.subscribeClick(param => {
+      if (!param.point) return;
+      const price = series.coordinateToPrice(param.point.y);
+      if (activeTool === 'hline' && price) {
+        addHorizontalLine(series, price);
+      } else if (isReplay && param.time) {
+        const idx = currentDisplayedData.findIndex(c => c.time >= param.time);
+        if (idx > 10) { replayIndex = idx; updateReplayFrame(); }
+      }
+    });
+    new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth, height: el.clientHeight })).observe(el);
+    return { chart, series, lines: [] };
+  }
+
+  const c1 = createTVChart('chart1');
+  const c2 = createTVChart('chart2');
+  let currentDisplayedData = [];
+
+  function addHorizontalLine(series, price, save = true) {
+    const line = series.createPriceLine({ price: price, color: '#2962ff', lineWidth: 2, lineStyle: 0, axisLabelVisible: true });
+    c1.lines.push(line);
+    if (save) {
+      const sym = document.getElementById('symbolSelect').value;
+      if (!savedLines[sym]) savedLines[sym] = [];
+      savedLines[sym].push(price);
+      localStorage.setItem('forex_lines', JSON.stringify(savedLines));
+    }
+  }
+
+  function restoreLines() {
+    c1.lines.forEach(l => c1.series.removePriceLine(l));
+    c1.lines = [];
+    const sym = document.getElementById('symbolSelect').value;
+    (savedLines[sym] || []).forEach(p => addHorizontalLine(c1.series, p, false));
+  }
+
+  function clearDrawings() {
+    c1.lines.forEach(l => c1.series.removePriceLine(l));
+    c1.lines = [];
+    const sym = document.getElementById('symbolSelect').value;
+    savedLines[sym] = [];
+    localStorage.setItem('forex_lines', JSON.stringify(savedLines));
+  }
+
+  function setTool(tool, btn) {
+    activeTool = tool;
+    document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+
+  function aggregateCandles(candles, targetMinutes) {
+    if (!candles.length) return [];
+    const periodSec = targetMinutes * 60;
+    const result = [];
+    let bucket = null;
+    for (const c of candles) {
+      const bucketTime = Math.floor(c.time / periodSec) * periodSec;
+      if (!bucket || bucket.time !== bucketTime) {
+        if (bucket) result.push(bucket);
+        bucket = { time: bucketTime, open: c.open, high: c.high, low: c.low, close: c.close };
+      } else {
+        bucket.high = Math.max(bucket.high, c.high);
+        bucket.low = Math.min(bucket.low, c.low);
+        bucket.close = c.close;
+      }
+    }
+    if (bucket) result.push(bucket);
+    return result;
+  }
+
+  async function loadMarketData() {
+    const sym = document.getElementById('symbolSelect').value;
+    const interval = currentTF < 60 ? '1min' : '1h';
+    try {
+      const url = `https://twelvedata.com{sym}&interval=${interval}&outputsize=1500&apikey=${API_KEY}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (data.values) {
+        baseCandles = data.values.reverse().map(v => ({
+          time: Math.floor(new Date(v.datetime + ' UTC').getTime() / 1000),
+          open: parseFloat(v.open), high: parseFloat(v.high),
+          low: parseFloat(v.low), close: parseFloat(v.close)
+        }));
+        renderCharts();
+      } else {
+        alert("API xatosi: " + (data.message || "Kalitni tekshiring"));
+      }
+    } catch (e) {
+      alert("Internet aloqasini tekshiring");
+    }
+  }
+
+  function renderCharts() {
+    const sym = document.getElementById('symbolSelect').value;
+    const tfObj = TIMEFRAMES.find(t => t.min === currentTF);
+    document.getElementById('label1').innerText = `${sym} • ${tfObj.name}`;
+    currentDisplayedData = aggregateCandles(baseCandles, currentTF);
+    c1.series.setData(currentDisplayedData);
+    restoreLines();
+  
